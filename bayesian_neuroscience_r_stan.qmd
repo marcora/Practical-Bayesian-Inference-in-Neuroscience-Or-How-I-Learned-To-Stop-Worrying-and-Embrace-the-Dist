@@ -91,7 +91,6 @@ $$\text{firingRate}_i \sim \mathcal{N}(\alpha + \beta \cdot \text{modDepth}_i, \
 
 ```{stan}
 #| output.var: model_reg_stan
-#| file: bayes_regression.stan
 
 data {
   int<lower=0> n;
@@ -209,7 +208,6 @@ Where $j$ indexes the modulation depth groups.
 
 ```{stan}
 #| output.var: model_group_stan
-#| file: group_comparison.stan
 
 data {
   int<lower=0> n;
@@ -322,9 +320,9 @@ mcmc_trace(posterior_draws_reg, pars = c("alpha", "beta", "sigma")) +
 
 This Quarto document demonstrates how to implement practical Bayesian analyses for neuroscience data using Stan through cmdstanr with pure R and tidyverse packages. We've shown:
 
-1.  Bayesian linear regression for modeling the relationship between firing rates and modulation depth
-2.  Group comparison models for comparing responses across different experimental conditions
-3.  Visualization of posterior distributions and uncertainty
-4.  Model diagnostics to ensure convergence
+1. Bayesian linear regression for modeling the relationship between firing rates and modulation depth
+2. Group comparison models for comparing responses across different experimental conditions
+3. Visualization of posterior distributions and uncertainty
+4. Model diagnostics to ensure convergence
 
 The Stan approach provides a flexible and powerful framework for Bayesian modeling that can be extended to more complex hierarchical models as needed for neuroscience applications.

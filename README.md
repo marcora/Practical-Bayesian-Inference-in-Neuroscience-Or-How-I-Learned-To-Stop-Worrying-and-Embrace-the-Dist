@@ -6,8 +6,6 @@ This repository contains implementations of Bayesian analyses from the "Practica
 
 - `bayesian_neuroscience_r_stan.qmd` - Main Quarto document with Bayesian analyses in R using native Stan code blocks
 - `bayesian_neuroscience_r_stan.html` - Rendered HTML output
-- `bayes_regression.stan` - Stan model for Bayesian linear regression (auto-generated from code block)
-- `group_comparison.stan` - Stan model for group comparison analysis (auto-generated from code block)
 - `depthData.csv` - Original neuroscience data file
 
 ## Requirements
@@ -55,6 +53,6 @@ Both analyses use Stan through the cmdstanr interface with proper native Stan co
 
 - Uses pure R with tidyverse for data manipulation and visualization
 - Implements Stan models using native `{stan}` code blocks with `cmdstanr::register_knitr_engine()`
-- Auto-generates Stan model files during execution using the `file` chunk option
+- Compiles Stan models directly from code blocks using `output.var` (no separate Stan files needed)
 - Provides comprehensive Bayesian analysis with diagnostics
 - Fully reproducible workflow with proper model compilation and fitting
