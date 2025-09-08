@@ -1,69 +1,60 @@
-# Practical Bayesian Inference in Neuroscience: Or How I Learned To Stop Worrying and Embrace the Distribution
-This repository is a supplement to Coventry and Bartlett's tutorial on using Bayesian methods in neuroscience studies using PyMC.
-![alt text](https://github.com/bscoventry/BayesianNeuralAnalysis/blob/main/BayesSplanation.jpg?raw=true)
+# Bayesian Analysis of Neuroscience Data with R and Stan Code Blocks
 
-# OS recommendations
-This code works for Windows and Linux distributions. We believe this should work for MacOS, but is untested.
+This repository contains implementations of Bayesian analyses from the "Practical Bayesian Inference in Neuroscience" tutorial using pure R, tidyverse, and Stan through cmdstanr, presented in Quarto format with proper native Stan code blocks.
 
-# Setting up a PyMC environment
-To use these scripts, we strongly recommend setting up an Anaconda environment dedicated to PyMC. Anaconda can be freely downloaded directly from https://www.anaconda.com/. To setup a PyMC environment, open an anaconda prompt and run:
+## Files
+
+- `bayesian_neuroscience_r_stan.qmd` - Main Quarto document with Bayesian analyses in R using native Stan code blocks
+- `bayesian_neuroscience_r_stan.html` - Rendered HTML output
+- `bayes_regression.stan` - Stan model for Bayesian linear regression (auto-generated from code block)
+- `group_comparison.stan` - Stan model for group comparison analysis (auto-generated from code block)
+- `depthData.csv` - Original neuroscience data file
+
+## Requirements
+
+To run these analyses, you'll need:
+
+1. R (>= 4.0)
+2. cmdstanr R package
+3. Quarto (https://quarto.org/)
+4. Required R packages: cmdstanr, posterior, bayesplot, ggplot2, dplyr, tidyr, readr
+
+## Installation
+
+1. Install Quarto from https://quarto.org/docs/get-started/
+2. Install cmdstanr:
+   ```r
+   install.packages("cmdstanr")
+   cmdstanr::install_cmdstan()
+   ```
+3. Install required R packages:
+   ```r
+   install.packages(c("posterior", "bayesplot", "ggplot2", "dplyr", "tidyr", "readr"))
+   ```
+
+## Usage
+
+To render the Quarto document:
+
+```bash
+quarto render bayesian_neuroscience_r_stan.qmd
 ```
-conda create -n PyMC python=3.8
-```
-which creates a conda environment named PyMC using Python version 3.8. We recommend at least this version of Python, but have tested down to Python 3.6.8 as working. Anaconda environments create self constrained python libraries such that Python dependencies from one environment are not altered by changed in other project environments. 
 
-To activate an environment, in anaconda, run
-```python
-conda activate PyMC
-```
+This will generate an HTML report with Bayesian analyses of the neuroscience data using pure R and proper native Stan code blocks.
 
-# Installing PyMC and required packages
-To install PyMC, first activate a PyMC environment. Then run:
-```python
-conda install -c conda-forge "pymc>=5"
-conda install -c conda-forge numpyro
-conda install m2w64-toolchain
-pip install arviz
-pip install aesara
-pip install numpy
-pip install pandas
-pip install scipy
-pip install seaborn
-pip install matplotlib
-```
-This installs PyMC and all required packages individually. Alternatively, pip installations can be groups as "pip install scipy,numpy,..."
+## Analysis Overview
 
-To run DBS LFP models, install the following packages:
-```python
-pip install tabulate
-pip install docopt
-pip install nutpie
-```
+The Quarto document implements two main Bayesian analyses using only R and tidyverse packages:
 
-# Running sample programs
-We recommend creating a new directory on your machine to download all programs and data to. To run programs, activate the PyMC environment and navigate to the code/data directory as:
-```python
-cd 'path to your directory'
-```
-An example of 'path to your directory might be 'C:\CodeRepos\PyMC'.
+1. **Bayesian Linear Regression**: Models the relationship between firing rates and modulation depth
+2. **Group Comparison**: Compares firing rates across different modulation depth groups
 
-Programs are then run by simplying typing
-```python
-python BayesRegression.py
-```
-Programs will run and give diagnostics in the anaconda terminal and show plots found in the paper.
+Both analyses use Stan through the cmdstanr interface with proper native Stan code blocks, providing a flexible framework for Bayesian modeling entirely within the R ecosystem with clean code display.
 
-# Where do I find the data?
-Data for Bayesian linear regressions, comparisons of models, and BANOVA/BANCOVAs are found at the following open science framework link:
-Data for Bayesian Multilinear regressions can be found at its papers open science framework repository: DOI 10.17605/OSF.IO/W4UFH
+## Key Features
 
-# Batch Processing
-For an example of running models in batches, see batch_BHLR.py which does a sensitivity sweep. To keep things simple, this is a simple loop function. More fancy MPI based processes can be done. However,
-this would take a good amount of work to work between threads already used by PyMC. This should run plenty fast as is.
-
-# Potential Errors
-A common error currently installing pymc is a 'distutils not found' error. This is because distutils was moved for Python >= 3.12. A way to fix this is
-```
-conda install "setuptools <65"
-```
-in the anaconda environment.
+- Uses pure R with tidyverse for data manipulation and visualization
+- Implements Stan models using native `{stan}` code blocks with `cmdstanr::register_knitr_engine()`
+- Auto-generates Stan model files during execution using the `file` chunk option
+- Provides comprehensive Bayesian analysis with diagnostics
+- Fully reproducible workflow with proper model compilation and fitting
