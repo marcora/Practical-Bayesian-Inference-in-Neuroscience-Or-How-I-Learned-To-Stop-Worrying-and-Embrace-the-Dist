@@ -2,6 +2,12 @@
 
 This repository contains implementations of Bayesian analyses from the "Practical Bayesian Inference in Neuroscience" tutorial using pure R, tidyverse, and Stan through cmdstanr, presented in Quarto format with proper native Stan code blocks.
 
+## Original Work
+
+This implementation is based on the original work:
+- **GitHub Repository**: https://github.com/bscoventry/Practical-Bayesian-Inference-in-Neuroscience-Or-How-I-Learned-To-Stop-Worrying-and-Embrace-the-Dist
+- **Journal Article**: [Coventry & Bartlett (2024) - Practical Bayesian Inference in Neuroscience](https://doi.org/10.1523/ENEURO.0484-23.2024)
+
 ## Files
 
 - `bayesian_neuroscience_r_stan.qmd` - Main Quarto document with Bayesian analyses in R using native Stan code blocks
