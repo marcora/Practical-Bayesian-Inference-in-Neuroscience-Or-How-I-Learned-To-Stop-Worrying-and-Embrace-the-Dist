@@ -135,7 +135,7 @@ mcmc_reg <- buildMCMC(mcmc_config_reg)
 compiled_mcmc_reg <- compileNimble(mcmc_reg, project = model_reg)
 
 # Run the MCMC
-samples_reg <- runMCMC(compiled_mcmc_reg, niter = 1000, nburnin = 500, nchains = 2, setSeed = c(12345, 12346))
+samples_reg <- runMCMC(compiled_mcmc_reg, niter = 500, nburnin = 250, nchains = 2, setSeed = c(12345, 12346))
 ```
 
 ### Results
@@ -247,7 +247,7 @@ mcmc_group <- buildMCMC(mcmc_config_group)
 compiled_mcmc_group <- compileNimble(mcmc_group, project = model_group)
 
 # Run the MCMC
-samples_group <- runMCMC(compiled_mcmc_group, niter = 1000, nburnin = 500, nchains = 2, setSeed = c(12345, 12346))
+samples_group <- runMCMC(compiled_mcmc_group, niter = 500, nburnin = 250, nchains = 2, setSeed = c(12345, 12346))
 ```
 
 ### Results
@@ -381,7 +381,7 @@ mcmc_best <- buildMCMC(mcmc_config_best)
 compiled_mcmc_best <- compileNimble(mcmc_best, project = model_best)
 
 # Run the MCMC
-samples_best <- runMCMC(compiled_mcmc_best, niter = 1000, nburnin = 500, nchains = 2, setSeed = c(12345, 12346))
+samples_best <- runMCMC(compiled_mcmc_best, niter = 500, nburnin = 250, nchains = 2, setSeed = c(12345, 12346))
 ```
 
 ### Results
@@ -476,7 +476,7 @@ mcmc_multi <- buildMCMC(mcmc_config_multi)
 compiled_mcmc_multi <- compileNimble(mcmc_multi, project = model_multi)
 
 # Run the MCMC
-samples_multi <- runMCMC(compiled_mcmc_multi, niter = 1000, nburnin = 500, nchains = 2, setSeed = c(12345, 12346))
+samples_multi <- runMCMC(compiled_mcmc_multi, niter = 500, nburnin = 250, nchains = 2, setSeed = c(12345, 12346))
 ```
 
 ### Results
@@ -594,7 +594,7 @@ mcmc_anova <- buildMCMC(mcmc_config_anova)
 compiled_mcmc_anova <- compileNimble(mcmc_anova, project = model_anova)
 
 # Run the MCMC
-samples_anova <- runMCMC(compiled_mcmc_anova, niter = 1000, nburnin = 500, nchains = 2, setSeed = c(12345, 12346))
+samples_anova <- runMCMC(compiled_mcmc_anova, niter = 500, nburnin = 250, nchains = 2, setSeed = c(12345, 12346))
 ```
 
 ### Results
