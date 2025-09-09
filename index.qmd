@@ -1,0 +1,15 @@
+---
+title: "Bayesian Inference in Neuroscience"
+format: html
+---
+
+## Bayesian Analysis with Stan and Nimble
+
+This repository contains two implementations of the same Bayesian analysis using different probabilistic programming languages:
+
+- [Stan Implementation](stan.html)
+- [Nimble Implementation](nimble.html)
+
+Both files analyze the same neuroscience data using Bayesian methods. The Stan version uses cmdstanr, while the Nimble version uses the Nimble R package.
+
+The analysis follows the approach described in the paper "Practical Bayesian Inference in Neuroscience (Or How I Learned To Stop Worrying and Embrace the Distribution)".
