@@ -1,10 +1,12 @@
 ---
 title: "Bayesian Analysis of Neuroscience Data with Stan"
-format: html
+format:
+  html:
+    df-print: paged
 ---
 
 ```{r setup}
-#| include: false
+#| output: false
 
 library(tidyverse)
 library(cmdstanr)
