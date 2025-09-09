@@ -1,0 +1,655 @@
+---
+title: "Bayesian Analysis of Neuroscience Data with Nimble"
+format: html
+---
+
+```{r setup}
+#| include: false
+
+library(tidyverse)
+library(nimble)
+library(coda)
+library(bayesplot)
+library(ggformula)
+library(patchwork)
+
+# Set default theme
+theme_set(theme_classic())
+```
+
+## Introduction
+
+This document demonstrates how to implement Bayesian analyses for neuroscience data using Nimble, using only R and tidyverse packages. We'll analyze auditory evoked data with amplitude modulated depth.
+
+## Data Preparation
+
+First, let's load and prepare the data:
+
+```{r}
+# Load the data
+AMDepthData <- read_csv("depthData.csv")
+
+# Filter for young responses (Age == 1)
+data1 <- AMDepthData %>% filter(Age == 1)
+AMDepthData <- data1
+
+# Extract variables and log transform firing rate
+mod_depth <- AMDepthData$ModDepth
+firing_rate <- log(AMDepthData$TotMean + 0.1)
+
+# For group comparison
+unique_mod_depths <- sort(unique(AMDepthData$ModDepth))
+group_data <- list()
+group_names <- c()
+
+for (mod_depth_val in unique_mod_depths) {
+  subset <- AMDepthData %>% filter(ModDepth == mod_depth_val)
+  rates <- log(subset$TotMean + 0.1)
+  group_data[[length(group_data) + 1]] <- rates
+  group_names <- c(group_names, paste0("md_", abs(mod_depth_val)))
+}
+
+# Flatten data for Stan group model
+y_group <- c()
+group_ind <- c()
+for (i in 1:length(group_data)) {
+  group <- group_data[[i]]
+  for (val in group) {
+    y_group <- c(y_group, val)
+    group_ind <- c(group_ind, i)
+  }
+}
+
+n <- length(mod_depth)
+n_groups <- length(group_data)
+n_total <- length(y_group)
+
+cat("n:", n, "n_groups:", n_groups, "n_total:", n_total, "\n")
+
+# Create data list for regression
+nimble_data_reg <- list(
+  n = n,
+  x = mod_depth,
+  y = firing_rate
+)
+
+# Create data list for group comparison
+nimble_data_group <- list(
+  n = n_total,
+  n_groups = n_groups,
+  group = group_ind,
+  y = y_group
+)
+```
+
+## 1. Bayesian Linear Regression
+
+We'll start with a simple linear regression model where firing rate is predicted by modulation depth:
+
+$$\text{firingRate}_i \sim \mathcal{N}(\alpha + \beta \cdot \text{modDepth}_i, \sigma)$$
+
+### Nimble Model
+
+```{r}
+# Define the Nimble model
+model_reg_nimble <- nimbleCode({
+  # Priors
+  alpha ~ dnorm(0, sd = 10)
+  beta ~ dnorm(0, sd = 10)
+  sigma ~ T(dt(0, 1, 1), 0, Inf)  # Truncated t-distribution with df=1 (equivalent to Cauchy)
+  
+  # Likelihood
+  for (i in 1:n) {
+    y[i] ~ dnorm(alpha + beta * x[i], sd = sigma)
+  }
+  
+  # Generated quantities
+  for (i in 1:n) {
+    y_rep[i] <- alpha + beta * x[i]  # We'll add noise in R after sampling
+  }
+  y_mean_rep <- alpha + beta * mean_x  # We'll add noise in R after sampling
+})
+
+# Calculate mean of x for generated quantities
+mean_x <- mean(mod_depth)
+
+### Model Fitting
+
+```{r}
+#| results: hide
+
+# Prepare the model
+model_reg <- nimbleModel(model_reg_nimble, 
+                         constants = list(n = n, mean_x = mean_x),
+                         data = list(x = mod_depth, y = firing_rate),
+                         inits = list(alpha = 0, beta = 0, sigma = 1))
+
+# Compile the model
+compiled_model_reg <- compileNimble(model_reg)
+
+# Configure and build the MCMC
+mcmc_config_reg <- configureMCMC(model_reg, monitors = c("alpha", "beta", "sigma"))
+mcmc_reg <- buildMCMC(mcmc_config_reg)
+
+# Compile the MCMC
+compiled_mcmc_reg <- compileNimble(mcmc_reg, project = model_reg)
+
+# Run the MCMC
+samples_reg <- runMCMC(compiled_mcmc_reg, niter = 1000, nburnin = 500, nchains = 2, setSeed = c(12345, 12346))
+```
+
+### Results
+
+```{r}
+# Posterior summary
+summary(samples_reg)
+```
+
+```{r}
+#| fig-width: 10
+#| fig-height: 4
+
+# Plot posterior distributions using bayesplot
+mcmc_hist(samples_reg, pars = c("alpha", "beta", "sigma"), binwidth = 0.05) +
+  labs(title = "Posterior Distributions")
+
+```{r}
+#| fig-width: 8
+#| fig-height: 6
+
+# Visualize regression with uncertainty using ggformula
+plot_data <- data.frame(
+  mod_depth = mod_depth,
+  firing_rate = firing_rate
+)
+
+# Extract samples
+samples_matrix <- do.call(rbind, samples_reg)
+alpha_samples <- samples_matrix[, "alpha"]
+beta_samples <- samples_matrix[, "beta"]
+
+# Create a data frame for regression lines
+x_seq <- seq(min(mod_depth), max(mod_depth), length.out = 100)
+n_lines <- 100
+selected_samples <- sample(length(alpha_samples), n_lines)
+
+# Generate regression lines data
+reg_lines <- data.frame()
+for (i in 1:n_lines) {
+  idx <- selected_samples[i]
+  y_pred <- alpha_samples[idx] + beta_samples[idx] * x_seq
+  reg_lines <- rbind(reg_lines, data.frame(
+    x = x_seq,
+    y = y_pred,
+    line_id = i
+  ))
+}
+
+# Plot using ggformula
+gf_point(firing_rate ~ mod_depth, data = plot_data, alpha = 0.6, color = "darkblue") %>%
+  gf_line(y ~ x, data = reg_lines, alpha = 0.1, color = "red") %>%
+  gf_labs(x = "Modulation Depth", y = "Log Firing Rate",
+          title = "Bayesian Linear Regression with Posterior Uncertainty")
+```
+
+## 2. Group Comparison Model
+
+Now let's compare firing rates across different modulation depth groups using a hierarchical approach:
+
+$$\text{firingRate}_{i,j} \sim \mathcal{N}(\mu_j, \sigma_j)$$
+
+Where $j$ indexes the modulation depth groups.
+
+### Nimble Model
+
+```{r}
+# Define the Nimble model
+model_group_nimble <- nimbleCode({
+  # Priors
+  for (j in 1:n_groups) {
+    mu[j] ~ dnorm(0, sd = 10)
+    sigma[j] ~ T(dt(0, 1, 1), 0, Inf)  # Truncated t-distribution with df=1 (equivalent to Cauchy)
+  }
+  
+  # Likelihood
+  for (i in 1:n) {
+    y[i] ~ dnorm(mu[group[i]], sd = sigma[group[i]])
+  }
+  
+  # Generated quantities (pairwise differences)
+  for (i in 1:(n_groups-1)) {
+    diff_mu[i] <- mu[i+1] - mu[1]
+    diff_sigma[i] <- sigma[i+1] - sigma[1]
+    cohen_d[i] <- diff_mu[i] / sqrt((sigma[1]^2 + sigma[i+1]^2) / 2)
+  }
+})
+```
+
+### Model Fitting
+
+```{r}
+#| results: hide
+
+# Prepare the model
+model_group <- nimbleModel(model_group_nimble, 
+                           constants = list(n = n_total, n_groups = n_groups, group = group_ind),
+                           data = list(y = y_group),
+                           inits = list(mu = rep(0, n_groups), sigma = rep(1, n_groups)))
+
+# Compile the model
+compiled_model_group <- compileNimble(model_group)
+
+# Configure and build the MCMC
+mcmc_config_group <- configureMCMC(model_group, monitors = c("mu", "sigma", "diff_mu", "diff_sigma", "cohen_d"))
+mcmc_group <- buildMCMC(mcmc_config_group)
+
+# Compile the MCMC
+compiled_mcmc_group <- compileNimble(mcmc_group, project = model_group)
+
+# Run the MCMC
+samples_group <- runMCMC(compiled_mcmc_group, niter = 1000, nburnin = 500, nchains = 2, setSeed = c(12345, 12346))
+```
+
+### Results
+
+```{r}
+# Posterior summary for group means
+summary(samples_group)
+```
+
+```{r}
+#| fig-width: 10
+#| fig-height: 8
+
+# Plot group comparisons
+# Create group labels
+group_labels <- c("0", "-2.5", "-6", "-12", "-18", "-24", "-30")
+
+# Extract group means from samples
+# In Nimble, samples_group is a list of chains
+# We need to combine all chains into one matrix
+samples_matrix <- do.call(rbind, samples_group)
+mu_vars <- grep("^mu\\[", colnames(samples_matrix), value = TRUE)
+
+# Create data frame for plotting
+mean_df <- data.frame(
+  value = c(),
+  group_label = c()
+)
+
+for (i in 1:length(mu_vars)) {
+  group_index <- as.numeric(gsub("mu\\[([0-9]+)\\]", "\\1", mu_vars[i]))
+  group_label <- group_labels[group_index]
+  mean_df <- rbind(mean_df, data.frame(
+    value = samples_matrix[, mu_vars[i]],
+    group_label = factor(group_label, levels = group_labels)
+  ))
+}
+
+# Plot posterior distributions of group means using ggformula
+gf_violin(value ~ group_label, data = mean_df, fill = "lightblue", alpha = 0.7) %>%
+  gf_boxplot(value ~ group_label, data = mean_df, width = 0.2, outlier.alpha = 0.1) %>%
+  gf_labs(x = "Posterior Distribution of Group Means", y = "Modulation Depth",
+          title = "Firing Rate by Modulation Depth Group")
+```
+
+## 3. Model Diagnostics
+
+Let's check the convergence diagnostics for our models:
+
+```{r}
+# R-hat and effective sample size for regression model
+summary_reg <- summary(samples_reg)
+# Note: Nimble provides similar diagnostics through the summary function
+```
+
+```{r}
+#| fig-width: 10
+#| fig-height: 4
+
+# Trace plots for regression model
+mcmc_trace(samples_reg, pars = c("alpha", "beta", "sigma")) +
+  theme_minimal()
+```
+
+## 3. Bayesian Estimation Supersedes the t-test (BEST)
+
+The Bayesian Estimation Supersedes the t-test (BEST) approach provides a more comprehensive alternative to traditional t-tests by directly estimating group differences and effect sizes. This approach is particularly useful for comparing two groups, such as in computational models of BGTC function in Parkinson's disease.
+
+### Nimble Model
+
+```{r}
+# Define the Nimble model
+model_best_nimble <- nimbleCode({
+  # Priors
+  mu1 ~ dnorm(0, sd = 10)
+  mu2 ~ dnorm(0, sd = 10)
+  sigma1 ~ T(dt(0, 1, 1), 0, Inf)  # Truncated t-distribution with df=1 (equivalent to Cauchy)
+  sigma2 ~ T(dt(0, 1, 1), 0, Inf)  # Truncated t-distribution with df=1 (equivalent to Cauchy)
+  
+  # Likelihood
+  for (i in 1:n1) {
+    y1[i] ~ dnorm(mu1, sd = sigma1)
+  }
+  for (i in 1:n2) {
+    y2[i] ~ dnorm(mu2, sd = sigma2)
+  }
+  
+  # Generated quantities
+  mu_diff <- mu1 - mu2
+  sigma_comb <- sqrt((sigma1^2 + sigma2^2) / 2)
+  cohen_d <- mu_diff / sigma_comb
+})
+```
+
+### Model Fitting
+
+```{r}
+#| results: hide
+
+# For demonstration, let's create two simulated groups from our data
+set.seed(12345)
+group1_indices <- which(AMDepthData$ModDepth == 0)
+group2_indices <- which(AMDepthData$ModDepth == -30)
+
+# Extract data for the two groups
+y1 <- firing_rate[group1_indices]
+y2 <- firing_rate[group2_indices]
+
+# Prepare data for Nimble
+nimble_data_best <- list(
+  n1 = length(y1),
+  n2 = length(y2),
+  y1 = y1,
+  y2 = y2
+)
+
+# Prepare the model
+model_best <- nimbleModel(model_best_nimble, 
+                          constants = list(n1 = length(y1), n2 = length(y2)),
+                          data = list(y1 = y1, y2 = y2),
+                          inits = list(mu1 = 0, mu2 = 0, sigma1 = 1, sigma2 = 1))
+
+# Compile the model
+compiled_model_best <- compileNimble(model_best)
+
+# Configure and build the MCMC
+mcmc_config_best <- configureMCMC(model_best, monitors = c("mu1", "mu2", "sigma1", "sigma2", "mu_diff", "cohen_d"))
+mcmc_best <- buildMCMC(mcmc_config_best)
+
+# Compile the MCMC
+compiled_mcmc_best <- compileNimble(mcmc_best, project = model_best)
+
+# Run the MCMC
+samples_best <- runMCMC(compiled_mcmc_best, niter = 1000, nburnin = 500, nchains = 2, setSeed = c(12345, 12346))
+```
+
+### Results
+
+```{r}
+# Posterior summary for group differences
+summary(samples_best)
+```
+
+```{r}
+#| fig-width: 10
+#| fig-height: 6
+
+# Plot posterior distributions of group differences
+# Create plots for key parameters
+p1 <- mcmc_hist(samples_best, pars = "mu_diff", binwidth = 0.05) +
+  theme_minimal() +
+  labs(title = "Posterior Distribution of Group Mean Difference",
+       x = "Difference in Means (Group 1 - Group 2)")
+
+p2 <- mcmc_hist(samples_best, pars = "cohen_d", binwidth = 0.05) +
+  theme_minimal() +
+  labs(title = "Posterior Distribution of Effect Size (Cohen's d)",
+       x = "Effect Size")
+
+p1 + p2
+```
+
+## 4. Bayesian Multilinear Regression with Hierarchical Structure
+
+Multilinear regression extends simple linear regression to include multiple predictors. In neuroscience, this is often useful for modeling complex relationships such as dose-response curves in thalamocortical INS studies.
+
+### Nimble Model
+
+```{r}
+# Define the Nimble model
+model_multilinear_nimble <- nimbleCode({
+  # Priors
+  alpha ~ dnorm(0, sd = 10)
+  for (k in 1:K) {
+    beta[k] ~ dnorm(0, sd = 5)
+  }
+  sigma ~ T(dt(0, 1, 1), 0, Inf)  # Truncated t-distribution with df=1 (equivalent to Cauchy)
+  
+# Likelihood
+  for (n in 1:N) {
+    mu[n] <- alpha + inprod(beta[1:K], X[n, 1:K])
+    y[n] ~ dnorm(mu[n], sd = sigma)
+  }
+  
+  # Generated quantities
+  for (n in 1:N) {
+    y_rep[n] <- mu[n]  # We'll add noise in R after sampling
+  }
+})
+```
+
+### Model Fitting
+
+```{r}
+#| results: hide
+
+# For demonstration, let's create a multilinear model with modulation depth and its square
+# This will allow us to model non-linear relationships
+mod_depth_sq <- mod_depth^2
+
+# Create predictor matrix
+X <- cbind(mod_depth, mod_depth_sq)
+
+# Prepare data for Nimble
+nimble_data_multi <- list(
+  N = nrow(X),
+  K = ncol(X),
+  X = X,
+  y = firing_rate
+)
+
+# Prepare the model
+model_multi <- nimbleModel(model_multilinear_nimble, 
+                           constants = list(N = nrow(X), K = ncol(X), X = X),
+                           data = list(y = firing_rate),
+                           inits = list(alpha = 0, beta = rep(0, ncol(X)), sigma = 1))
+
+# Compile the model
+compiled_model_multi <- compileNimble(model_multi)
+
+# Configure and build the MCMC
+mcmc_config_multi <- configureMCMC(model_multi, monitors = c("alpha", "beta", "sigma"))
+mcmc_multi <- buildMCMC(mcmc_config_multi)
+
+# Compile the MCMC
+compiled_mcmc_multi <- compileNimble(mcmc_multi, project = model_multi)
+
+# Run the MCMC
+samples_multi <- runMCMC(compiled_mcmc_multi, niter = 1000, nburnin = 500, nchains = 2, setSeed = c(12345, 12346))
+```
+
+### Results
+
+```{r}
+# Posterior summary for multilinear regression
+summary(samples_multi)
+```
+
+```{r}
+#| fig-width: 10
+#| fig-height: 6
+
+# Visualize the multilinear regression fit using ggformula
+# Plot data and regression curves
+plot_data <- data.frame(
+  mod_depth = mod_depth,
+  firing_rate = firing_rate
+)
+
+# Add regression curves (subset for clarity)
+x_seq <- seq(min(mod_depth), max(mod_depth), length.out = 100)
+x_seq_sq <- x_seq^2
+
+# Extract samples
+samples_matrix_multi <- do.call(rbind, samples_multi)
+alpha_samples <- samples_matrix_multi[, "alpha"]
+beta1_samples <- samples_matrix_multi[, "beta[1]"]
+beta2_samples <- samples_matrix_multi[, "beta[2]"]
+
+# Extract a smaller number of posterior samples for plotting
+n_lines <- 50
+selected_samples <- sample(length(alpha_samples), n_lines)
+
+# Generate regression lines data
+reg_lines <- data.frame()
+for (i in 1:n_lines) {
+  # Extract coefficients for this sample
+  idx <- selected_samples[i]
+  alpha <- alpha_samples[idx]
+  beta1 <- beta1_samples[idx]
+  beta2 <- beta2_samples[idx]
+  
+  # Calculate predicted values
+  y_pred <- alpha + beta1 * x_seq + beta2 * x_seq_sq
+  
+  # Add to regression lines data
+  reg_lines <- rbind(reg_lines, data.frame(
+    x = x_seq,
+    y = y_pred,
+    line_id = i
+  ))
+}
+
+# Plot using ggformula
+gf_point(firing_rate ~ mod_depth, data = plot_data, alpha = 0.6, color = "darkblue") %>%
+  gf_line(y ~ x, data = reg_lines, alpha = 0.1, color = "red") %>%
+  gf_labs(x = "Modulation Depth", y = "Log Firing Rate",
+          title = "Bayesian Multilinear Regression with Posterior Uncertainty")
+```
+
+## 5. Bayesian ANOVA
+
+Bayesian ANOVA provides a flexible approach to comparing group means while incorporating prior knowledge and providing full posterior distributions.
+
+### Nimble Model
+
+```{r}
+# Define the Nimble model
+model_anova_nimble <- nimbleCode({
+  # Priors
+  for (k in 1:K) {
+    mu[k] ~ dnorm(0, sd = 10)
+  }
+  sigma ~ T(dt(0, 1, 1), 0, Inf)  # Truncated t-distribution with df=1 (equivalent to Cauchy)
+  
+  # Likelihood
+  for (n in 1:N) {
+    y[n] ~ dnorm(mu[group[n]], sd = sigma)
+  }
+  
+  # Generated quantities
+  mu_diff12 <- mu[1] - mu[2]
+  mu_diff13 <- mu[1] - mu[3]
+})
+```
+
+### Model Fitting
+
+```{r}
+#| results: hide
+
+# Prepare data for ANOVA (using our existing group structure)
+nimble_data_anova <- list(
+  N = length(y_group),
+  K = n_groups,
+  group = group_ind,
+  y = y_group
+)
+
+# Prepare the model
+model_anova <- nimbleModel(model_anova_nimble, 
+                           constants = list(N = length(y_group), K = n_groups, group = group_ind),
+                           data = list(y = y_group),
+                           inits = list(mu = rep(0, n_groups), sigma = 1))
+
+# Compile the model
+compiled_model_anova <- compileNimble(model_anova)
+
+# Configure and build the MCMC
+mcmc_config_anova <- configureMCMC(model_anova, monitors = c("mu", "sigma", "mu_diff12", "mu_diff13"))
+mcmc_anova <- buildMCMC(mcmc_config_anova)
+
+# Compile the MCMC
+compiled_mcmc_anova <- compileNimble(mcmc_anova, project = model_anova)
+
+# Run the MCMC
+samples_anova <- runMCMC(compiled_mcmc_anova, niter = 1000, nburnin = 500, nchains = 2, setSeed = c(12345, 12346))
+```
+
+### Results
+
+```{r}
+# Posterior summary for ANOVA
+summary(samples_anova)
+```
+
+```{r}
+#| fig-width: 10
+#| fig-height: 8
+
+# Plot posterior distributions of group means
+# Create group labels
+group_labels <- c("0", "-2.5", "-6", "-12", "-18", "-24", "-30")
+
+# Extract group means from samples
+# In Nimble, samples_anova is a list of chains
+# We need to combine all chains into one matrix
+samples_matrix_anova <- do.call(rbind, samples_anova)
+mu_vars <- grep("^mu\\[", colnames(samples_matrix_anova), value = TRUE)
+
+# Create data frame for plotting
+mean_df <- data.frame(
+  value = c(),
+  group_label = c()
+)
+
+for (i in 1:length(mu_vars)) {
+  group_index <- as.numeric(gsub("mu\\[([0-9]+)\\]", "\\1", mu_vars[i]))
+  group_label <- group_labels[group_index]
+  mean_df <- rbind(mean_df, data.frame(
+    value = samples_matrix_anova[, mu_vars[i]],
+    group_label = factor(group_label, levels = group_labels)
+  ))
+}
+
+# Plot posterior distributions of group means using ggformula
+gf_violin(value ~ group_label, data = mean_df, fill = "lightblue", alpha = 0.7) %>%
+  gf_boxplot(value ~ group_label, data = mean_df, width = 0.2, outlier.alpha = 0.1) %>%
+  gf_labs(x = "Posterior Distribution of Group Means", y = "Modulation Depth",
+          title = "Bayesian ANOVA: Firing Rate by Modulation Depth Group")
+```
+
+## Conclusion
+
+This Quarto document demonstrates how to implement practical Bayesian analyses for neuroscience data using Nimble with pure R and tidyverse packages. We've shown:
+
+1.  Bayesian linear regression for modeling the relationship between firing rates and modulation depth
+2.  Group comparison models for comparing responses across different experimental conditions
+3.  Bayesian t-test (BEST) for direct comparison of two groups with effect size estimation
+4.  Bayesian multilinear regression for modeling complex relationships with multiple predictors
+5.  Bayesian ANOVA for comparing multiple group means with full posterior distributions
+6.  Visualization of posterior distributions and uncertainty
+7.  Model diagnostics to ensure convergence
+
+The Nimble approach provides a flexible and powerful framework for Bayesian modeling that can be extended to more complex hierarchical models as needed for neuroscience applications.

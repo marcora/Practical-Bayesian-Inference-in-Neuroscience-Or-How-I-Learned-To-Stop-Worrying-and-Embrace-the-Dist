@@ -1,0 +1,660 @@
+---
+title: "Bayesian Analysis of Neuroscience Data with Stan"
+format: html
+---
+
+```{r setup}
+#| include: false
+
+library(tidyverse)
+library(cmdstanr)
+library(posterior)
+library(bayesplot)
+library(ggformula)
+library(patchwork)
+
+# Register the Stan knitr engine
+cmdstanr::register_knitr_engine(override = TRUE)
+
+# Set default theme
+theme_set(theme_classic())
+```
+
+## Introduction
+
+This document demonstrates how to implement Bayesian analyses for neuroscience data using Stan through the cmdstanr interface, using only R and tidyverse packages. We'll analyze auditory evoked data with amplitude modulated depth.
+
+## Data Preparation
+
+First, let's load and prepare the data:
+
+```{r}
+# Load the data
+AMDepthData <- read_csv("depthData.csv")
+
+# Filter for young responses (Age == 1)
+data1 <- AMDepthData %>% filter(Age == 1)
+AMDepthData <- data1
+
+# Extract variables and log transform firing rate
+mod_depth <- AMDepthData$ModDepth
+firing_rate <- log(AMDepthData$TotMean + 0.1)
+
+# For group comparison
+unique_mod_depths <- sort(unique(AMDepthData$ModDepth))
+group_data <- list()
+group_names <- c()
+
+for (mod_depth_val in unique_mod_depths) {
+  subset <- AMDepthData %>% filter(ModDepth == mod_depth_val)
+  rates <- log(subset$TotMean + 0.1)
+  group_data[[length(group_data) + 1]] <- rates
+  group_names <- c(group_names, paste0("md_", abs(mod_depth_val)))
+}
+
+# Flatten data for Stan group model
+y_group <- c()
+group_ind <- c()
+for (i in 1:length(group_data)) {
+  group <- group_data[[i]]
+  for (val in group) {
+    y_group <- c(y_group, val)
+    group_ind <- c(group_ind, i)
+  }
+}
+
+n <- length(mod_depth)
+n_groups <- length(group_data)
+n_total <- length(y_group)
+
+# Create data list for regression
+stan_data_reg <- list(
+  n = n,
+  x = mod_depth,
+  y = firing_rate
+)
+
+# Create data list for group comparison
+stan_data_group <- list(
+  n = n_total,
+  n_groups = n_groups,
+  group = group_ind,
+  y = y_group
+)
+```
+
+## 1. Bayesian Linear Regression
+
+We'll start with a simple linear regression model where firing rate is predicted by modulation depth:
+
+$$\text{firingRate}_i \sim \mathcal{N}(\alpha + \beta \cdot \text{modDepth}_i, \sigma)$$
+
+### Stan Model
+
+```{stan}
+#| output.var: model_reg_stan
+
+data {
+  int<lower=0> n;
+  vector[n] x;
+  vector[n] y;
+}
+
+parameters {
+  real alpha;
+  real beta;
+  real<lower=0> sigma;
+}
+
+model {
+  // Priors
+  alpha ~ normal(0, 10);
+  beta ~ normal(0, 10);
+  sigma ~ cauchy(0, 5);
+  
+  // Likelihood
+  y ~ normal(alpha + beta * x, sigma);
+}
+
+generated quantities {
+  vector[n] y_rep;
+  real y_mean_rep;
+  
+  for (i in 1:n) {
+    y_rep[i] = normal_rng(alpha + beta * x[i], sigma);
+  }
+  y_mean_rep = normal_rng(alpha + beta * mean(x), sigma);
+}
+```
+
+### Model Fitting
+
+```{r}
+#| results: hide
+
+# Fit the model
+fit_reg <- model_reg_stan$sample(
+  data = stan_data_reg,
+  seed = 12345,
+  chains = 4,
+  parallel_chains = 4,
+  iter_warmup = 1000,
+  iter_sampling = 2000
+)
+```
+
+### Results
+
+```{r}
+# Posterior summary
+fit_reg$summary(variables = c("alpha", "beta", "sigma"))
+```
+
+```{r}
+#| fig-width: 10
+#| fig-height: 4
+
+# Plot posterior distributions
+posterior_draws_reg <- as_draws_df(fit_reg)
+mcmc_hist(posterior_draws_reg, pars = c("alpha", "beta", "sigma"), binwidth = 0.05) +
+  theme_minimal() +
+  labs(title = "Posterior Distributions")
+```
+
+```{r}
+#| fig-width: 8
+#| fig-height: 6
+
+# Visualize regression with uncertainty using ggformula
+plot_data <- data.frame(
+  mod_depth = mod_depth,
+  firing_rate = firing_rate
+)
+
+alpha_samples <- posterior_draws_reg$alpha
+beta_samples <- posterior_draws_reg$beta
+
+# Create a data frame for regression lines
+x_seq <- seq(min(mod_depth), max(mod_depth), length.out = 100)
+n_lines <- 100
+selected_samples <- sample(nrow(posterior_draws_reg), n_lines)
+
+# Generate regression lines data
+reg_lines <- data.frame()
+for (i in 1:n_lines) {
+  idx <- selected_samples[i]
+  y_pred <- alpha_samples[idx] + beta_samples[idx] * x_seq
+  reg_lines <- rbind(reg_lines, data.frame(
+    x = x_seq,
+    y = y_pred,
+    line_id = i
+  ))
+}
+
+# Plot using ggformula
+gf_point(firing_rate ~ mod_depth, data = plot_data, alpha = 0.6, color = "darkblue") %>%
+  gf_line(y ~ x, data = reg_lines, alpha = 0.1, color = "red") %>%
+  gf_labs(x = "Modulation Depth", y = "Log Firing Rate",
+          title = "Bayesian Linear Regression with Posterior Uncertainty")
+```
+
+## 2. Group Comparison Model
+
+Now let's compare firing rates across different modulation depth groups using a hierarchical approach:
+
+$$\text{firingRate}_{i,j} \sim \mathcal{N}(\mu_j, \sigma_j)$$
+
+Where $j$ indexes the modulation depth groups.
+
+### Stan Model
+
+```{stan}
+#| output.var: model_group_stan
+
+data {
+  int<lower=0> n;
+  int<lower=0> n_groups;
+  array[n] int<lower=1, upper=n_groups> group;
+  vector[n] y;
+}
+
+parameters {
+  vector[n_groups] mu;
+  vector<lower=0>[n_groups] sigma;
+}
+
+model {
+  // Priors
+  mu ~ normal(0, 10);
+  sigma ~ cauchy(0, 5);
+  
+  // Likelihood
+  for (i in 1:n) {
+    y[i] ~ normal(mu[group[i]], sigma[group[i]]);
+  }
+}
+
+generated quantities {
+  // Pairwise differences (comparing to first group)
+  vector[n_groups-1] diff_mu;
+  vector[n_groups-1] diff_sigma;
+  vector[n_groups-1] cohen_d;
+  
+  for (i in 1:(n_groups-1)) {
+    diff_mu[i] = mu[i+1] - mu[1];
+    diff_sigma[i] = sigma[i+1] - sigma[1];
+    cohen_d[i] = diff_mu[i] / sqrt((sigma[1]^2 + sigma[i+1]^2) / 2);
+  }
+}
+```
+
+### Model Fitting
+
+```{r}
+#| results: hide
+
+# Fit the model
+fit_group <- model_group_stan$sample(
+  data = stan_data_group,
+  seed = 12345,
+  chains = 4,
+  parallel_chains = 4,
+  iter_warmup = 1000,
+  iter_sampling = 2000
+)
+```
+
+### Results
+
+```{r}
+# Posterior summary for group means
+fit_group$summary(variables = c("mu", "sigma"))
+```
+
+```{r}
+#| fig-width: 10
+#| fig-height: 8
+
+# Plot group comparisons using ggformula
+posterior_draws_group <- as_draws_df(fit_group)
+
+# Create group labels
+group_labels <- c("0", "-2.5", "-6", "-12", "-18", "-24", "-30")
+
+# Extract group means
+mean_df <- posterior_draws_group %>%
+  select(starts_with("mu[")) %>%
+  pivot_longer(everything(), names_to = "group", values_to = "value") %>%
+  mutate(
+    group_index = as.numeric(gsub("mu\\[([0-9]+)\\]", "\\1", group)),
+    group_label = factor(group_labels[group_index], levels = group_labels)
+  )
+
+# Plot posterior distributions of group means using ggformula
+gf_violin(value ~ group_label, data = mean_df, fill = "lightblue", alpha = 0.7) %>%
+  gf_boxplot(value ~ group_label, data = mean_df, width = 0.2, outlier.alpha = 0.1) %>%
+  gf_labs(x = "Posterior Distribution of Group Means", y = "Modulation Depth",
+          title = "Firing Rate by Modulation Depth Group")
+```
+
+## 3. Model Diagnostics
+
+Let's check the convergence diagnostics for our models:
+
+```{r}
+# R-hat and effective sample size for regression model
+summary_reg <- fit_reg$summary(variables = c("alpha", "beta", "sigma"))
+summary_reg[, c("variable", "mean", "ess_bulk", "ess_tail", "rhat")]
+```
+
+```{r}
+#| fig-width: 10
+#| fig-height: 4
+
+# Trace plots for regression model
+mcmc_trace(posterior_draws_reg, pars = c("alpha", "beta", "sigma"))
+```
+
+## 3. Bayesian Estimation Supersedes the t-test (BEST)
+
+The Bayesian Estimation Supersedes the t-test (BEST) approach provides a more comprehensive alternative to traditional t-tests by directly estimating group differences and effect sizes. This approach is particularly useful for comparing two groups, such as in computational models of BGTC function in Parkinson's disease.
+
+### Stan Model
+
+```{stan}
+#| output.var: model_best_stan
+
+data {
+  int<lower=0> n1;
+  int<lower=0> n2;
+  vector[n1] y1;
+  vector[n2] y2;
+}
+
+parameters {
+  real mu1;
+  real mu2;
+  real<lower=0> sigma1;
+  real<lower=0> sigma2;
+}
+
+model {
+  // Priors
+  mu1 ~ normal(0, 10);
+  mu2 ~ normal(0, 10);
+  sigma1 ~ cauchy(0, 5);
+  sigma2 ~ cauchy(0, 5);
+  
+  // Likelihood
+  y1 ~ normal(mu1, sigma1);
+  y2 ~ normal(mu2, sigma2);
+}
+
+generated quantities {
+  real mu_diff;
+  real cohen_d;
+  real sigma_comb;
+  
+  mu_diff = mu1 - mu2;
+  sigma_comb = sqrt((sigma1^2 + sigma2^2) / 2);
+  cohen_d = mu_diff / sigma_comb;
+}
+```
+
+### Model Fitting
+
+```{r}
+#| results: hide
+
+# For demonstration, let's create two simulated groups from our data
+set.seed(12345)
+group1_indices <- which(AMDepthData$ModDepth == 0)
+group2_indices <- which(AMDepthData$ModDepth == -30)
+
+# Extract data for the two groups
+y1 <- firing_rate[group1_indices]
+y2 <- firing_rate[group2_indices]
+
+# Prepare data for Stan
+stan_data_best <- list(
+  n1 = length(y1),
+  n2 = length(y2),
+  y1 = y1,
+  y2 = y2
+)
+
+# Fit the model
+fit_best <- model_best_stan$sample(
+  data = stan_data_best,
+  seed = 12345,
+  chains = 4,
+  parallel_chains = 4,
+  iter_warmup = 1000,
+  iter_sampling = 2000
+)
+```
+
+### Results
+
+```{r}
+# Posterior summary for group differences
+fit_best$summary(variables = c("mu1", "mu2", "mu_diff", "cohen_d"))
+```
+
+```{r}
+#| fig-width: 10
+#| fig-height: 6
+
+# Plot posterior distributions of group differences
+posterior_draws_best <- as_draws_df(fit_best)
+
+# Create plots for key parameters
+p1 <- mcmc_hist(posterior_draws_best, pars = "mu_diff", binwidth = 0.05) +
+  labs(title = "Posterior Distribution of Group Mean Difference",
+       x = "Difference in Means (Group 1 - Group 2)")
+
+p2 <- mcmc_hist(posterior_draws_best, pars = "cohen_d", binwidth = 0.05) +
+  labs(title = "Posterior Distribution of Effect Size (Cohen's d)",
+       x = "Effect Size")
+
+library(patchwork)
+p1 + p2
+```
+
+## 4. Bayesian Multilinear Regression with Hierarchical Structure
+
+Multilinear regression extends simple linear regression to include multiple predictors. In neuroscience, this is often useful for modeling complex relationships such as dose-response curves in thalamocortical INS studies.
+
+### Stan Model
+
+```{stan}
+#| output.var: model_multilinear_stan
+
+data {
+  int<lower=0> N;              // number of observations
+  int<lower=0> K;              // number of predictors
+  matrix[N, K] X;              // predictor matrix
+  vector[N] y;                 // outcome vector
+}
+
+parameters {
+  vector[K] beta;              // coefficients
+  real alpha;                  // intercept
+  real<lower=0> sigma;         // error scale
+}
+
+model {
+  // Priors
+  alpha ~ normal(0, 10);
+  beta ~ normal(0, 5);
+  sigma ~ cauchy(0, 5);
+  
+  // Likelihood
+  y ~ normal(X * beta + alpha, sigma);
+}
+
+generated quantities {
+  vector[N] y_rep;
+  
+  for (n in 1:N) {
+    y_rep[n] = normal_rng(X[n] * beta + alpha, sigma);
+  }
+}
+```
+
+### Model Fitting
+
+```{r}
+#| results: hide
+
+# For demonstration, let's create a multilinear model with modulation depth and its square
+# This will allow us to model non-linear relationships
+mod_depth_sq <- mod_depth^2
+
+# Create predictor matrix
+X <- cbind(mod_depth, mod_depth_sq)
+
+# Prepare data for Stan
+stan_data_multi <- list(
+  N = nrow(X),
+  K = ncol(X),
+  X = X,
+  y = firing_rate
+)
+
+# Fit the model
+fit_multi <- model_multilinear_stan$sample(
+  data = stan_data_multi,
+  seed = 12345,
+  chains = 4,
+  parallel_chains = 4,
+  iter_warmup = 1000,
+  iter_sampling = 2000
+)
+```
+
+### Results
+
+```{r}
+# Posterior summary for multilinear regression
+fit_multi$summary(variables = c("alpha", "beta", "sigma"))
+```
+
+```{r}
+#| fig-width: 10
+#| fig-height: 6
+
+# Visualize the multilinear regression fit using ggformula
+posterior_draws_multi <- as_draws_df(fit_multi)
+
+# Plot data and regression curves
+plot_data <- data.frame(
+  mod_depth = mod_depth,
+  firing_rate = firing_rate
+)
+
+# Add regression curves (subset for clarity)
+x_seq <- seq(min(mod_depth), max(mod_depth), length.out = 100)
+x_seq_sq <- x_seq^2
+
+# Extract a smaller number of posterior samples for plotting
+n_lines <- 50
+posterior_samples <- posterior_draws_multi[sample(nrow(posterior_draws_multi), n_lines), ]
+
+# Generate regression lines data
+reg_lines <- data.frame()
+for (i in 1:n_lines) {
+  # Extract coefficients for this sample
+  alpha <- posterior_samples$alpha[i]
+  beta1 <- posterior_samples[["beta[1]"]][i]
+  beta2 <- posterior_samples[["beta[2]"]][i]
+  
+  # Calculate predicted values
+  y_pred <- alpha + beta1 * x_seq + beta2 * x_seq_sq
+  
+  # Add to regression lines data
+  reg_lines <- rbind(reg_lines, data.frame(
+    x = x_seq,
+    y = y_pred,
+    line_id = i
+  ))
+}
+
+# Plot using ggformula
+gf_point(firing_rate ~ mod_depth, data = plot_data, alpha = 0.6, color = "darkblue") %>%
+  gf_line(y ~ x, data = reg_lines, alpha = 0.1, color = "red") %>%
+  gf_labs(x = "Modulation Depth", y = "Log Firing Rate",
+          title = "Bayesian Multilinear Regression with Posterior Uncertainty")
+```
+
+## 5. Bayesian ANOVA
+
+Bayesian ANOVA provides a flexible approach to comparing group means while incorporating prior knowledge and providing full posterior distributions.
+
+### Stan Model
+
+```{stan}
+#| output.var: model_anova_stan
+
+data {
+  int<lower=0> N;              // total number of observations
+  int<lower=1> K;              // number of groups
+  array[N] int<lower=1, upper=K> group;  // group indicator
+  vector[N] y;                 // outcome variable
+}
+
+parameters {
+  vector[K] mu;                // group means
+  real<lower=0> sigma;         // common standard deviation
+}
+
+model {
+  // Priors
+  mu ~ normal(0, 10);
+  sigma ~ cauchy(0, 5);
+  
+  // Likelihood
+  for (n in 1:N) {
+    y[n] ~ normal(mu[group[n]], sigma);
+  }
+}
+
+generated quantities {
+  real mu_diff12;  // difference between group 1 and 2
+  real mu_diff13;  // difference between group 1 and 3
+  
+  mu_diff12 = mu[1] - mu[2];
+  mu_diff13 = mu[1] - mu[3];
+}
+```
+
+### Model Fitting
+
+```{r}
+#| results: hide
+
+# Prepare data for ANOVA (using our existing group structure)
+stan_data_anova <- list(
+  N = length(y_group),
+  K = n_groups,
+  group = group_ind,
+  y = y_group
+)
+
+# Fit the model
+fit_anova <- model_anova_stan$sample(
+  data = stan_data_anova,
+  seed = 12345,
+  chains = 4,
+  parallel_chains = 4,
+  iter_warmup = 1000,
+  iter_sampling = 2000
+)
+```
+
+### Results
+
+```{r}
+# Posterior summary for ANOVA
+fit_anova$summary(variables = c("mu", "sigma", "mu_diff12", "mu_diff13"))
+```
+
+```{r}
+#| fig-width: 10
+#| fig-height: 8
+
+# Plot posterior distributions of group means
+posterior_draws_anova <- as_draws_df(fit_anova)
+
+# Create group labels
+group_labels <- c("0", "-2.5", "-6", "-12", "-18", "-24", "-30")
+
+# Extract group means
+mean_df <- posterior_draws_anova %>%
+  select(starts_with("mu[")) %>%
+  pivot_longer(everything(), names_to = "group", values_to = "value") %>%
+  mutate(
+    group_index = as.numeric(gsub("mu\\[([0-9]+)\\]", "\\1", group)),
+    group_label = factor(group_labels[group_index], levels = group_labels)
+  )
+
+# Plot posterior distributions of group means using ggformula
+gf_violin(value ~ group_label, data = mean_df, fill = "lightblue", alpha = 0.7) %>%
+  gf_boxplot(value ~ group_label, data = mean_df, width = 0.2, outlier.alpha = 0.1) %>%
+  gf_labs(x = "Posterior Distribution of Group Means", y = "Modulation Depth",
+          title = "Bayesian ANOVA: Firing Rate by Modulation Depth Group")
+```
+
+## Conclusion
+
+This Quarto document demonstrates how to implement practical Bayesian analyses for neuroscience data using Stan through cmdstanr with pure R and tidyverse packages. We've shown:
+
+1.  Bayesian linear regression for modeling the relationship between firing rates and modulation depth
+2.  Group comparison models for comparing responses across different experimental conditions
+3.  Bayesian t-test (BEST) for direct comparison of two groups with effect size estimation
+4.  Bayesian multilinear regression for modeling complex relationships with multiple predictors
+5.  Bayesian ANOVA for comparing multiple group means with full posterior distributions
+6.  Visualization of posterior distributions and uncertainty
+7.  Model diagnostics to ensure convergence
+
+The Stan approach provides a flexible and powerful framework for Bayesian modeling that can be extended to more complex hierarchical models as needed for neuroscience applications.
